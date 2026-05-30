@@ -2,7 +2,13 @@
 
 A clean, three-screen weather station for the **Waveshare ESP32-C6-LCD-1.47** (320×172 px ST7789 TFT). Pulls real-time weather data from [Open-Meteo](https://open-meteo.com/) — no API key required.
 
-![Preview of all three screens](preview.png)
+<table>
+  <tr>
+    <td align="center"><img src="Preview_01.jpg" width="320"/><br/><sub>Clock</sub></td>
+    <td align="center"><img src="Preview_02.jpg" width="320"/><br/><sub>Current weather</sub></td>
+    <td align="center"><img src="Preview_03.jpg" width="320"/><br/><sub>Today's forecast</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -147,7 +153,10 @@ ESP32-C6-weather-screen/
 │   ├── gen_icons.py            # Script to regenerate icons
 │   ├── User_Setup_Waveshare_C6.h  # Display driver pin config
 │   └── preview.html            # Browser preview of all screens
-├── preview.png                 # README banner
+├── Preview_01.jpg              # Clock screen — real hardware photo
+├── Preview_02.jpg              # Current weather screen — real hardware photo
+├── Preview_03.jpg              # Today's forecast screen — real hardware photo
+├── preview.png                 # Simulated screen layout
 └── README.md
 ```
 
