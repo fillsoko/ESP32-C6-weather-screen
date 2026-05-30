@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.venv/
+venv/
+
+# Arduino build artifacts
+build/
+*.elf
+*.bin
+*.map
+
+# Old project folder (kept locally, not for the repo)
+FrankfurtWeather/
+
+# Temp files
+_tmp_*
+*.tmp

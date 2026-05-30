@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Frankfurt Weather — Screen Preview</title>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d0d1a;
+    color: #fff;
+    font-family: 'Press Start 2P', monospace;
+    padding: 30px 20px;
+  }
+  h1 { color: #00ffff; text-align: center; font-size: 14px; letter-spacing: 3px; margin-bottom: 6px; }
+  .subtitle { color: #555; text-align: center; font-size: 8px; margin-bottom: 30px; }
+  .grid { display: flex; gap: 32px; justify-content: center; flex-wrap: wrap; max-width: 1100px; margin: 0 auto; }
+  .screen-wrap { text-align: center; }
+  .screen-label { color: #00ffff; font-size: 7px; margin-bottom: 8px; letter-spacing: 1px; }
+  .screen-num   { color: #444; font-size: 6px; margin-bottom: 4px; }
+  canvas {
+    display: block;
+    margin: 0 auto;
+    border: 1px solid #222;
+    image-rendering: pixelated;
+  }
+</style>
+</head>
+<body>
+<h1>FRANKFURT WEATHER STATION</h1>
+<p class="subtitle">Screen Preview — Waveshare ESP32-C6-LCD-1.47 · 320×172 Landscape · 3 Screens · 10 s each · BOOT button skips</p>
+
+<div class="grid" id="grid"></div>
+
+<script>
+// ── Colour palette (RGB565 → RGB888 approximate) ──────────────────────────────
+const C = {
+  BG:     '#000000',
+  WHITE:  '#FFFFFF',
+  CYAN:   '#00F8FF',
+  YELLOW: '#FFFC00',
+  ORANGE: '#F87800',
+  GRAY:   '#848284',
+  DKGRAY: '#212021',
+  GREEN:  '#00FC00',
+  BLUE:   '#3870F8',
+  RED:    '#F80000',
+  FILL:   '#004070',   // dark teal chart fill   (≈ 0x0252)
+  RAIN:   '#004AFF',   // rain bar blue           (≈ 0x025F)
+};
+
+// ── Sample data ────────────────────────────────────────────────────────────────
+const cur = {
+  temp: 22.0, feels: 19.5, temp_min: 14.0, temp_max: 26.0,
+  condition: 'Partly cloudy', weather_code: 2,
+};
+
+// Realistic hourly temperature curve and precipitation for a May day in Frankfurt
+const hourlyTemp = [
+  14.2, 13.8, 13.5, 13.2, 13.0, 13.4,  // 00–05
+  14.1, 15.8, 17.6, 19.4, 21.0, 22.5,  // 06–11
+  24.1, 25.2, 25.9, 26.1, 26.0, 25.5,  // 12–17
+  24.0, 22.3, 20.5, 18.8, 17.2, 16.0,  // 18–23
+];
+const hourlyPrecipProb = [
+  5,  5,  5,  5,  5,  5,   // 00–05
+  5,  5,  5, 10, 10, 15,   // 06–11
+ 20, 30, 45, 55, 60, 50,   // 12–17
+ 35, 20, 10,  5,  5,  5,   // 18–23
+];
+
+// Current simulated hour
+const curHour = 14;
+
+// ── Canvas setup ───────────────────────────────────────────────────────────────
+const SCALE = 2;
+const W = 320, H = 172;
+
+function makeCanvas() {
+  const c = document.createElement('canvas');
+  c.width  = W * SCALE;
+  c.height = H * SCALE;
+  c.style.width  = W + 'px';
+  c.style.height = H + 'px';
+  const ctx = c.getContext('2d');
+  ctx.scale(SCALE, SCALE);
+  ctx.textBaseline = 'top';
+  ctx.imageSmoothingEnabled = false;
+  return { canvas: c, ctx };
+}
+
+// Arduino GFX font: size N → 6*N px/char wide, 8*N px tall
+function pxFont(size) {
+  return `bold ${size * 8}px "Press Start 2P", monospace`;
+}
+
+function drawCenter(ctx, text, cx, y, size, color) {
+  ctx.font = pxFont(size);
+  ctx.fillStyle = color;
+  const w = ctx.measureText(text).width;
+  ctx.fillText(text, cx - w / 2, y);
+}
+
+function tempColor(t) {
+  if (t >= 30) return C.ORANGE;
+  if (t >= 20) return C.YELLOW;
+  if (t >= 10) return C.GREEN;
+  return C.BLUE;
+}
+
+// ── Meteocons icon loading ────────────────────────────────────────────────────
+const ICON_BASE = 'https://raw.githubusercontent.com/basmilius/weather-icons/dev/production/fill/png/512/';
+
+const ICON_MAP = {
+  'clear-day':         [0],
+  'partly-cloudy-day': [1, 2],
+  'overcast':          [3],
+  'fog':               Array.from({length: 4}, (_, i) => 45 + i),   // 45-48
+  'drizzle':           [51, 53, 55],
+  'rain':              [61, 63, 65],
+  'snow':              [71, 73, 75, 77, 85, 86],
+  'overcast-rain':     [80, 81, 82],
+  'thunderstorms-rain':[95, 96, 99],
+};
+
+// Build reverse map: wmo code → filename
+const wmoToFile = {};
+for (const [file, codes] of Object.entries(ICON_MAP))
+  codes.forEach(c => wmoToFile[c] = file);
+
+function meteoconName(code) {
+  if (code === 0)  return 'clear-day';
+  if (code <= 2)   return 'partly-cloudy-day';
+  if (code === 3)  return 'overcast';
+  if (code <= 48)  return 'fog';
+  if (code <= 55)  return 'drizzle';
+  if (code <= 65)  return 'rain';
+  if (code <= 77)  return 'snow';
+  if (code <= 82)  return 'overcast-rain';
+  if (code <= 86)  return 'snow';
+  return 'thunderstorms-rain';
+}
+
+const iconImgs = {};
+const iconNames = ['clear-day','partly-cloudy-day','overcast','fog','drizzle','rain','snow','overcast-rain','thunderstorms-rain'];
+
+const iconsReady = Promise.all(iconNames.map(name => new Promise(resolve => {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload  = () => { iconImgs[name] = img; resolve(); };
+  img.onerror = () => resolve();   // fail silently
+  img.src = ICON_BASE + name + '.png';
+})));
+
+function drawWeatherIcon(ctx, x, y, size, wcode) {
+  const img = iconImgs[meteoconName(wcode)];
+  if (img) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, x, y, size, size);
+    ctx.imageSmoothingEnabled = false;
+  }
+}
+
+// ── Screen 0 — Clock ──────────────────────────────────────────────────────────
+// Render as one centered string so browser font-width differences don't crop it.
+// On the device Arduino GFX is exactly 60px/char → 300px total, no issue there.
+function drawScreen0(ctx) {
+  ctx.fillStyle = C.BG; ctx.fillRect(0, 0, W, H);
+  drawCenter(ctx, '14:22', W/2, 44, 10, C.CYAN);
+  drawCenter(ctx, 'Fri 30 May', W/2, 128, 2, C.GRAY);
+}
+
+// ── Screen 1 — Current weather: icon + temperature ────────────────────────────
+function drawScreen1(ctx) {
+  ctx.fillStyle = C.BG; ctx.fillRect(0, 0, W, H);
+
+  // Left half: icon at cx=72
+  const ICX = 72, ICON_SZ = 80;
+  const iy = Math.floor((H - ICON_SZ) / 2) - 10;
+  drawWeatherIcon(ctx, ICX - ICON_SZ/2, iy, ICON_SZ, cur.weather_code);
+  drawCenter(ctx, cur.condition, ICX, iy + ICON_SZ + 4, 1, C.GRAY);
+
+  // Subtle divider
+  ctx.strokeStyle = C.DKGRAY; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(148, 6); ctx.lineTo(148, H - 20); ctx.stroke();
+
+  // Right half: temperature, color-coded, large
+  const tStr = Math.round(cur.temp) + '°';
+  const tSz  = tStr.length >= 4 ? 6 : 7;
+  ctx.font = pxFont(tSz);
+  const tw = ctx.measureText(tStr).width;
+  const tx = 234 - tw / 2;
+  const ty = Math.floor((H - tSz * 8) / 2) - 8;
+  ctx.fillStyle = tempColor(cur.temp);
+  ctx.fillText(tStr, tx, ty);
+
+  // "feels like" below
+  const feelsStr = 'feels ' + Math.round(cur.feels) + '°';
+  drawCenter(ctx, feelsStr, 234, ty + tSz * 8 + 6, 2, C.GRAY);
+
+}
+
+// ── Screen 2 — Today: temperature curve + precipitation ───────────────────────
+function drawScreen2(ctx) {
+  ctx.fillStyle = C.BG; ctx.fillRect(0, 0, W, H);
+
+  // Chart geometry (mirrors firmware constants)
+  const CL = 28, CR = 318, CW = CR - CL;
+  const TT = 14, TB = 106, TH = TB - TT;
+  const RT = 110, RB = 144, RH = RB - RT;
+
+  // Temperature range
+  let hMin = hourlyTemp[0], hMax = hourlyTemp[0];
+  for (let h = 1; h < 24; h++) {
+    if (hourlyTemp[h] < hMin) hMin = hourlyTemp[h];
+    if (hourlyTemp[h] > hMax) hMax = hourlyTemp[h];
+  }
+  const pad    = Math.max(1, (hMax - hMin) * 0.12);
+  const tMin   = hMin - pad;
+  const tMax   = hMax + pad;
+  const tRange = tMax - tMin;
+
+  const xH = h => CL + h * CW / 23;
+  const yT = t => TT + (tMax - t) * TH / tRange;
+
+  // Rain bars
+  for (let h = 0; h < 24; h++) {
+    const x1 = xH(h);
+    const x2 = h < 23 ? xH(h+1) - 1 : CR;
+    const barH = hourlyPrecipProb[h] * RH / 100;
+    if (barH > 0 && x2 > x1) {
+      ctx.fillStyle = C.RAIN;
+      ctx.fillRect(x1, RB - barH, x2 - x1, barH);
+    }
+  }
+
+  // Divider
+  ctx.strokeStyle = C.DKGRAY; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(CL, RT - 1); ctx.lineTo(CR, RT - 1); ctx.stroke();
+
+  // Filled area under temperature curve
+  ctx.fillStyle = C.FILL;
+  ctx.beginPath();
+  ctx.moveTo(xH(0), TB);
+  for (let h = 0; h < 24; h++) {
+    ctx.lineTo(xH(h), Math.max(TT, Math.min(TB, yT(hourlyTemp[h]))));
+  }
+  ctx.lineTo(xH(23), TB);
+  ctx.closePath();
+  ctx.fill();
+
+  // Temperature line (2px)
+  ctx.strokeStyle = C.CYAN; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let h = 0; h < 24; h++) {
+    const px = xH(h), py = Math.max(TT, Math.min(TB, yT(hourlyTemp[h])));
+    h === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Y-axis labels
+  ctx.font = pxFont(1); ctx.fillStyle = C.GRAY;
+  ctx.fillText(Math.round(hMax) + '°', 0, TT);
+  ctx.fillText(Math.round(hMin) + '°', 0, TB - 8);
+
+  // X-axis hour labels
+  const lhrs = [0, 6, 12, 18];
+  const lstr = ['0', '6', '12', '18'];
+  ctx.font = pxFont(1); ctx.fillStyle = C.GRAY;
+  for (let i = 0; i < lhrs.length; i++) {
+    const lx = xH(lhrs[i]) - lstr[i].length * 3;
+    ctx.fillText(lstr[i], lx, RB + 3);
+  }
+
+  // Current-hour marker
+  const cx = xH(curHour);
+  ctx.strokeStyle = C.WHITE; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx, TT); ctx.lineTo(cx, TB); ctx.stroke();
+
+  // Title: hi / lo
+  const title = 'H:' + Math.round(cur.temp_max) + '\xB0  L:' + Math.round(cur.temp_min) + '\xB0';
+  drawCenter(ctx, title, W/2, 2, 1, C.GRAY);
+
+}
+
+// ── Build page ────────────────────────────────────────────────────────────────
+const screens = [
+  { num: 0, name: 'Clock — HH:MM · blinking colon',         draw: ctx => drawScreen0(ctx) },
+  { num: 1, name: 'Now — Icon + Temperature',                draw: ctx => drawScreen1(ctx) },
+  { num: 2, name: 'Today — Temp curve + Precipitation',      draw: ctx => drawScreen2(ctx) },
+];
+
+const grid = document.getElementById('grid');
+
+const canvases = screens.map(s => {
+  const wrap = document.createElement('div');
+  wrap.className = 'screen-wrap';
+  wrap.innerHTML = `<div class="screen-num">SCREEN ${s.num}</div><div class="screen-label">${s.name}</div>`;
+  const { canvas, ctx } = makeCanvas();
+  wrap.appendChild(canvas);
+  grid.appendChild(wrap);
+  return { ctx, draw: s.draw };
+});
+
+Promise.all([document.fonts.ready, iconsReady]).then(() => {
+  canvases.forEach(({ ctx, draw }) => {
+    ctx.fillStyle = C.BG;
+    ctx.fillRect(0, 0, W, H);
+    draw(ctx);
+  });
+});
+</script>
+</body>
+</html>
